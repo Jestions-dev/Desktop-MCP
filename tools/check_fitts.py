@@ -16,7 +16,7 @@ try:
 except Exception:
     pass
 
-D = Path(r"D:\ForDeepseek\DesktopMCP\trajectories")
+D = Path(__file__).resolve().parent.parent / "trajectories"
 rows = []
 for f in sorted(D.glob("traj_*.json")):
     d = json.loads(f.read_text(encoding="utf-8"))

@@ -14,7 +14,10 @@ class Tools(unittest.TestCase):
         from desktop_mcp import tools as T
         names = [t["name"] for t in T.list_tools()]
         self.assertTrue(names, "工具列表为空")
-        self.assertEqual(set(T._DISPATCH), set(names), "注册表与工具名不一致")
+        expected = set(T._DISPATCH)
+        if not T.L.enabled():
+            expected.discard("desktop_launch")
+        self.assertEqual(expected, set(names), "注册表与工具名不一致")
         self.assertEqual(len(names), len(set(names)), "工具名重复")
         for t in T.list_tools():
             self.assertTrue(t["name"].startswith("desktop_"), t["name"])

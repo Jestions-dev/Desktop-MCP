@@ -10,8 +10,9 @@
 #
 # 前置条件（很重要）：
 #   这条行只负责 spawn，不负责装 Python。目标机器上需要有：
-#     · Python >= 3.10，并且在 PATH 里（命令名 `python`）
-#     · 依赖：pip install mss pillow uiautomation
+#     · Python >= 3.10，并且在 PATH 里（Windows 命令名 `python`；Linux 用 `python3`，必要时覆盖 command）
+#     · 依赖：Windows pip install mss pillow uiautomation；
+#             Linux apt install python3-gi gir1.2-atspi-2.0 xdotool wmctrl xclip wl-clipboard ydotool + pip install mss Pillow
 #     · 本体：pip install git+https://github.com/Jestions-dev/Desktop-MCP
 #   装好之后 `python -m desktop_mcp.server` 在任意目录都能跑起来，所以这里不需要绝对路径。
 #

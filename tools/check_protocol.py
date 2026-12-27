@@ -17,14 +17,15 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
-PKG = r"C:\Users\Jestions\.dsh\desktop-mcp"
-PY = r"C:\Python314\python.exe"
+PKG = str(Path(__file__).resolve().parent.parent)
+PY = sys.executable
 
 ok = total = 0
 

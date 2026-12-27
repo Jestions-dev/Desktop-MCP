@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-desktop-mcp —— 纯桌面操作 MCP 服务器（Windows，纯标准库 + mss/Pillow）
+desktop-mcp —— 纯桌面操作 MCP 服务器（Windows / Linux，纯标准库 + mss/Pillow）
 
 定位（用户 2026-10-12 定）：**纯工具，不做软件**。
 没有悬浮球、没有内置对话页、没有桌宠 —— 一切通过 MCP 被 agent 调用。
@@ -38,7 +38,7 @@ DEFAULT_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="desktop-mcp",
-        description="桌面操作 MCP 服务器（Windows，stdio）。")
+        description="桌面操作 MCP 服务器（Windows / Linux，stdio）。")
     # 观察框现在是按需启动的独立 Electron 子进程，由 desktop_highlight 自动拉起，
     # 所以**不再需要任何启动参数** —— 这两个是 Tk 时代留下的，已废弃。
     # 保留为"静默接受但不做任何事"，免得旧配置里的 --show-frame 触发 argparse
@@ -89,8 +89,10 @@ def run(argv: list[str] | None = None) -> int:
     if orphan:
         print(f"[desktop-mcp] 清掉遗留的观察框进程 PID {orphan}", file=sys.stderr, flush=True)
 
-    print(f"[desktop-mcp] v{__version__} 就绪（{len(T.list_tools())} 个工具）；"
-          f"观察框：按需启动（Electron 子进程）", file=sys.stderr, flush=True)
+    frame_note = "观察框：按需启动（Electron 子进程）" if sys.platform == "win32" \
+        else "观察框：Linux 需安装 Electron（GNOME Wayland 不支持透明覆盖层）"
+    print(f"[desktop-mcp] v{__version__} 就绪（{len(T.list_tools())} 个工具）；{frame_note}",
+          file=sys.stderr, flush=True)
 
     for line in sys.stdin:
         line = line.strip()

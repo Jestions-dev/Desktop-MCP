@@ -13,15 +13,21 @@
 from __future__ import annotations
 
 import random
+import sys
 import time
 from typing import Any, Optional
 
 from . import screen as S
-from . import win32_input as I
-from . import win32_window as W
+if sys.platform == "win32":
+    from . import win32_input as I
+    from . import win32_window as W
+    from . import uia as UA
+else:
+    from . import linux_input as I
+    from . import linux_window as W
+    from . import linux_uia as UA
 from . import electron_frame as EF
 from . import trajectory as TJ
-from . import uia as UA
 from . import launch as L
 
 
@@ -132,8 +138,8 @@ def _do_shot(args: dict, note: str = ""):
     if win is not None:
         warn = ""
         if win.minimized:
-            warn = ("\n⚠ **该窗口当前是最小化状态** —— Windows 下最小化窗口只能截到标题栏那一条，"
-                    "画面里的内容不可用。要操作它就先用 focus_window 还原，再截图。")
+            warn = ("\n⚠ **该窗口当前是最小化状态** —— 画面里的内容不可用。"
+                    "要操作它就先用 focus_window 还原，再截图。")
         try:
             img = S.grab_window(win.hwnd, crop_client=bool(args.get("client_only")))
             st = S.content_stats(img)
@@ -262,7 +268,7 @@ def t_type(args: dict):
         per_char = args.get("per_char")
         per_char = 0.006 if per_char is None else max(0.0, float(per_char))
         I.type_text(text, per_char=per_char)
-        how = "UNICODE 注入"
+        how = I.describe_type_method(text) if hasattr(I, "describe_type_method") else "UNICODE 注入"
     time.sleep(max(0.0, float(args.get("wait") or 0.25)))
     preview = text if len(text) <= 40 else text[:40] + "…"
     out = (f"已输入 {len(text)} 个字符（{how}）：{preview!r}\n"
@@ -341,10 +347,11 @@ def t_focus_window(args: dict):
         raise ToolError(f"对窗口 {hwnd} 执行 {action} 失败（窗口可能已关闭）")
 
     if action in ("activate", "focus", "show"):
-        # 激活有前台锁定，可能静默失败 —— 复核一次再报结果
+        # 激活可能静默失败 —— 复核一次再报结果（Wayland 无前台窗口查询时跳过）
         time.sleep(0.25)
-        if W.user32.GetForegroundWindow() != int(hwnd):
-            raise ToolError(f"激活窗口 {hwnd} 失败（被前台锁定挡住）—— "
+        fg = W.foreground()
+        if fg is not None and fg.hwnd != int(hwnd):
+            raise ToolError(f"激活窗口 {hwnd} 失败（当前前台是 {fg.title!r}）—— "
                             f"可以让用户手点一下该窗口，然后重试；别反复重试。")
 
     time.sleep(float(args.get("wait") or 0.3))
@@ -580,14 +587,8 @@ def t_click_human(args: dict):
 
     # 复核：计划末点 vs 点击后的实际光标。**立刻读**，中间不插 sleep ——
     # 插了的话用户一动鼠标就读到别处，会被误判成"没落准"（骗过自己一轮）。
-    import ctypes
-
-    class _PT(ctypes.Structure):
-        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-    _p = _PT()
-    ctypes.windll.user32.GetCursorPos(ctypes.byref(_p))
-    actual = (int(_p.x), int(_p.y))
+    # Linux Wayland 没有读取指针位置的协议，cursor_pos() 返回最后设定的位置。
+    actual = I.cursor_pos()
     planned_end = (int(path[-1][0]), int(path[-1][1]))
     landed = (abs(actual[0] - tx) <= 3 and abs(actual[1] - ty) <= 3)
 
@@ -705,7 +706,7 @@ def t_clipboard(args: dict):
 def t_launch(args: dict):
     target = args.get("target") or args.get("name") or args.get("path")
     if not target:
-        raise ToolError("需要 target（URL / exe 路径 / 命令名 / 开始菜单名字）")
+        raise ToolError("需要 target（URL / 可执行文件路径 / 命令名 / 应用名）")
     extra = args.get("args") or []
     if isinstance(extra, str):
         extra = [extra]
@@ -721,11 +722,12 @@ def t_launch(args: dict):
 TOOLS: list[dict] = [
     {
         "name": "desktop_screenshot",
-        "description": "截屏并返回图像。**默认截当前前台窗口** —— agent 要操作的就是它，"
-                       "而且窗口被挡住、或一部分在屏幕外，也能截到完整内容（PrintWindow 让窗口自己重绘）。\n"
+        "description": "截屏并返回图像。**默认截当前前台窗口** —— agent 要操作的就是它。"
+                       "Windows 下用 PrintWindow 截完整窗口；Linux Wayland 下用 portal 截整屏后按窗口矩形裁剪"
+                       "（被遮挡/后台窗口只能看到屏幕上的可见部分）。\n"
                        "要看别的窗口：传 window=\"标题关键词\" 或 hwnd；要看整屏：window=false。\n"
-                       "两个已知限制（不是 bug）：最小化窗口只能截到标题栏那一条（会明确警告）；"
-                       "不渲染到屏幕的内容（硬件加速浮层等）任何 GDI 抓屏都拿不到。\n"
+                       "已知限制（不是 bug）：最小化窗口只能截到标题栏那一条（会明确警告）；"
+                       "不渲染到屏幕的内容（硬件加速浮层等）任何抓屏都拿不到。\n"
                        "返回文本里写明坐标系、窗口矩形、前台窗口，以及图像的灰度均值/标准差"
                        "（标准差接近 0 说明这张图没内容）。",
         "inputSchema": {"type": "object", "properties": SHOT_PROPS},
@@ -834,7 +836,7 @@ TOOLS: list[dict] = [
                        "  action=\"activate\"（默认）切到前台，最小化的会自动还原\n"
                        "  action=\"maximize\" 最大化　action=\"minimize\" 最小化　action=\"restore\" 还原成普通大小\n"
                        "query 匹配到多个会报错并列出候选，让你改用 hwnd（不替你猜）。\n"
-                       "Windows 有前台锁定：激活可能失败，那时提示里会说明 —— "
+                       "激活可能失败（Windows 前台锁定 / Wayland 限制），那时提示里会说明 —— "
                        "**不要反复重试**，让用户手点一下那个窗口即可。",
         "inputSchema": {"type": "object", "properties": {
             "hwnd": {"type": "number", "description": "窗口句柄"},
@@ -929,7 +931,7 @@ TOOLS: list[dict] = [
     },
     {
         "name": "desktop_uia_snapshot",
-        "description": "【UIA 那一腿】抓无障碍树，把窗口里的控件列成**纯文本**：类型、名字、位置，"
+        "description": "【无障碍树】Windows 走 UIA、Linux 走 AT-SPI2：抓无障碍树，把窗口里的控件列成**纯文本**：类型、名字、位置，"
                        "以及能不能点/写/勾。**比截图省 token 且不用猜坐标** —— "
                        "原生程序（资源管理器、设置、对话框）树很全，优先用它；"
                        "Electron/Chromium（DSH 自己、VSCode、浏览器）常常只给窗框那几个按钮，"
@@ -944,7 +946,7 @@ TOOLS: list[dict] = [
     },
     {
         "name": "desktop_uia_click",
-        "description": "【UIA 那一腿】点快照里第 index 个控件（**不是按坐标**，按坐标用 desktop_click）。优先走 UIA 的 Invoke / DoDefaultAction"
+        "description": "【UIA 那一腿】点快照里第 index 个控件（**不是按坐标**，按坐标用 desktop_click）。优先走 UIA 的 Invoke / DoDefaultAction（Linux 走 AT-SPI Action）"
                        "（让程序自己按，不动鼠标、窗口被挡也能按），都不支持才退回鼠标点中心。"
                        "索引来自 desktop_uia_snapshot，界面变了要重新抓。",
         "inputSchema": {"type": "object", "properties": {
@@ -955,7 +957,7 @@ TOOLS: list[dict] = [
     },
     {
         "name": "desktop_uia_set_value",
-        "description": "【UIA 那一腿】往第 index 个控件写文字（按坐标打字用 desktop_type）。优先 ValuePattern（程序自己设值，不动键盘），"
+        "description": "【UIA 那一腿】往第 index 个控件写文字（按坐标打字用 desktop_type）。优先 ValuePattern / EditableText（程序自己设值，不动键盘），"
                        "写不了才点进去全选再打字。输入框优先用它，比 desktop_type 稳。\n"
                        "注意：ValuePattern 写完后光标停在**开头** —— 接着用 desktop_type 续写会插到最前面，要追加先 desktop_press(\"ctrl+end\")。",
         "inputSchema": {"type": "object", "properties": {

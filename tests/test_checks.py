@@ -9,6 +9,7 @@
 
 所有被包装的脚本在检查失败时返回非 0（这是硬要求，否则测试永远绿）。
 """
+import os
 import subprocess
 import sys
 import unittest
@@ -37,7 +38,11 @@ def _make(name, desc, timeout):
         script = TOOLS / name
         if not script.is_file():
             self.skipTest(f"{name} 不在")
-        r = subprocess.run([sys.executable, str(script)], cwd=str(ROOT),
+        if sys.platform != "win32" and name == "final_check.py":
+            self.skipTest("final_check.py 验证 Electron 观察框（Windows 专属）")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+        r = subprocess.run([sys.executable, str(script)], cwd=str(ROOT), env=env,
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout)
         tail = "\n".join((r.stdout or "").strip().splitlines()[-12:])

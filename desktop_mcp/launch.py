@@ -15,12 +15,17 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 import time
 from typing import Any, Optional
 
-from . import win32_window as W
+if sys.platform == "win32":
+    from . import win32_window as W
+else:
+    from . import linux_window as W
 
 APPROX_TIMEOUT = 10.0
 
@@ -39,13 +44,23 @@ def _window_set(limit: int = 300) -> set[int]:
 
 
 def _open_url(target: str) -> str:
-    try:
-        os.startfile(target)                    # ShellExecute：默认浏览器
-        return "os.startfile(URL)"
-    except OSError:
-        import webbrowser
-        webbrowser.open(target)
-        return "webbrowser.open(URL)"
+    if sys.platform == "win32":
+        try:
+            os.startfile(target)                    # ShellExecute：默认浏览器
+            return "os.startfile(URL)"
+        except OSError:
+            import webbrowser
+            webbrowser.open(target)
+            return "webbrowser.open(URL)"
+    if target.lower().startswith("www."):
+        target = "https://" + target
+    if shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+        return "xdg-open(URL)"
+    import webbrowser
+    webbrowser.open(target)
+    return "webbrowser.open(URL)"
 
 
 def _open_path(target: str, args: list[str], cwd: Optional[str]) -> Optional[str]:
@@ -64,21 +79,89 @@ def _open_which(name: str, args: list[str], cwd: Optional[str]) -> Optional[str]
     return f"Popen({found})"
 
 
-def _open_shell(name: str) -> Optional[str]:
+def _find_desktop_entry(name: str):
+    """在 XDG 应用目录里按文件名 / Name 找 .desktop，返回 (desktop_id, exec_argv)。"""
+    want = (name or "").strip().lower()
+    dirs = [
+        os.path.expanduser("~/.local/share/applications"),
+        "/usr/share/applications",
+        "/var/lib/snapd/desktop/applications",
+        "/var/lib/flatpak/exports/share/applications",
+    ]
+    candidates = []
+    for d in dirs:
+        try:
+            files = os.listdir(d)
+        except OSError:
+            continue
+        for fname in files:
+            if not fname.endswith(".desktop"):
+                continue
+            path = os.path.join(d, fname)
+            try:
+                text = open(path, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            if "NoDisplay=true" in text.replace(" ", ""):
+                continue
+            names = []
+            exec_line = ""
+            for line in text.splitlines():
+                s = line.strip()
+                if s.startswith("Name=") or (s.startswith("Name[") and "]=" in s):
+                    names.append(s.split("=", 1)[1].strip().lower())
+                elif s.startswith("Exec="):
+                    exec_line = s.split("=", 1)[1].strip()
+            if not exec_line:
+                continue
+            stem = fname[:-len(".desktop")].lower()
+            if stem == want:
+                return stem, shlex.split(exec_line)
+            if want in names:
+                return stem, shlex.split(exec_line)
+            candidates.append((names, stem, exec_line))
+    for names, stem, exec_line in candidates:
+        if any(want in n for n in names):
+            return stem, shlex.split(exec_line)
+    return None
+
+
+def _open_shell(name: str, args: Optional[list[str]] = None) -> Optional[str]:
     """
-    交给 Windows 自己解析 —— App Paths（msedge / notepad / explorer）、
-    开始菜单里的显示名、应用执行别名都走这条路。
+    Windows：交给 Shell 解析（App Paths、开始菜单显示名、执行别名）。
+    Linux：在 .desktop 应用条目里按名字匹配，用 gtk-launch 或 Exec 启动。
     """
+    args = [str(a) for a in (args or [])]
+    if sys.platform == "win32":
+        try:
+            os.startfile(name)
+            return "ShellExecute(名字)"
+        except OSError:
+            pass
+        try:
+            subprocess.Popen(["cmd", "/c", "start", "", name], close_fds=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return "cmd start(名字)"
+        except Exception:                           # noqa: BLE001
+            return None
+    entry = _find_desktop_entry(name)
+    if entry is None:
+        return None
+    desktop_id, argv = entry
+    argv = [a for a in argv if not a.startswith("%")]
+    if shutil.which("gtk-launch"):
+        try:
+            subprocess.Popen(["gtk-launch", desktop_id, *args],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             close_fds=True)
+            return f"gtk-launch({desktop_id})"
+        except OSError:
+            pass
     try:
-        os.startfile(name)
-        return "ShellExecute(名字)"
+        subprocess.Popen(argv + args, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+        return f"desktop({desktop_id})"
     except OSError:
-        pass
-    try:
-        subprocess.Popen(["cmd", "/c", "start", "", name], close_fds=True,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return "cmd start(名字)"
-    except Exception:                           # noqa: BLE001
         return None
 
 
@@ -105,7 +188,7 @@ def launch(target: str, args: Optional[list[str]] = None, cwd: Optional[str] = N
     else:
         how = (_open_path(target, args, cwd)
                or _open_which(target, args, cwd)
-               or _open_shell(target))
+               or _open_shell(target, args))
     if how is None:
         raise ValueError(f"启动失败：既不是 URL、也不是存在的路径或可解析的名字（{target!r}）")
 

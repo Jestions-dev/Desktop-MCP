@@ -13,9 +13,11 @@
 ### 前置条件
 
 ```
-系统      Windows（Win32 API + UIA，其他平台跑不了）
-Python    3.10+，命令名 python 在 PATH 里
-依赖      pip install mss pillow uiautomation
+系统      Windows 10/11 或 Linux（X11 / GNOME Wayland）
+Python    3.10+；Windows 命令名 python，Linux 用 python3
+依赖      Windows: pip install mss pillow uiautomation
+          Linux:   sudo apt install python3-gi gir1.2-atspi-2.0 xdotool wmctrl xclip wl-clipboard ydotool
+                   python3 -m pip install mss Pillow
 本体      pip install git+https://github.com/Jestions-dev/Desktop-MCP
 ```
 
@@ -28,7 +30,7 @@ python -m desktop_mcp.server
 打印下面这行就成了，`Ctrl+C` 退出：
 
 ```
-[desktop-mcp] v1.2.0 就绪（24 个工具）；观察框：按需启动（Electron 子进程）
+[desktop-mcp] v1.3.0 就绪（24 个工具）；观察框：按需启动（Electron 子进程）
 ```
 
 ### 接入客户端
@@ -50,6 +52,7 @@ python -m desktop_mcp.server
 - Claude Desktop 放 `claude_desktop_config.json`；Claude Code 用 `claude mcp add` 或 `~/.claude.json`
 - `PYTHONIOENCODING` 别省 —— 默认 GBK 时 `tools/list` 会在「⚠」这类字符上崩
 - 想用别的解释器就写绝对路径；**Windows 上建议用 `"command": "C:/Python313/python.exe"` 这种正斜杠写法**
+- Linux 上把 `"command": "python"` 改成 `"python3"`（或你的 venv 绝对路径）
 
 ---
 

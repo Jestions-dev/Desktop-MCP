@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -60,7 +61,7 @@ def _runtime_from_json() -> str:
 # 所以**不需要**启动参数、**不需要** node_modules；裸运行时得把 frame/ 当参数传。
 _CANDIDATES = [
     os.environ.get("DESKTOP_MCP_ELECTRON", ""),
-    str(_RUNTIME_DIR / "electron.exe"),
+    str(_RUNTIME_DIR / ("electron.exe" if sys.platform == "win32" else "electron")),
     _runtime_from_json(),
     # 本机约定：运行位置（~/.dsh）不一定带 runtime/，去项目区借一个
     r"D:\ForDeepseek\DesktopMCP\runtime\electron.exe",
@@ -68,7 +69,7 @@ _CANDIDATES = [
     r"D:\ForClaude\ForFun\DesktopAi\node_modules\electron\dist\electron.exe",
 ]
 
-_PORTABLE = str(_RUNTIME_DIR / "electron.exe")
+_PORTABLE = str(_RUNTIME_DIR / ("electron.exe" if sys.platform == "win32" else "electron"))
 
 
 def find_electron() -> Optional[str]:
@@ -124,20 +125,30 @@ def kill_orphan(verbose: bool = False) -> Optional[int]:
     except (OSError, ValueError):
         return None
     alive = False
-    try:
-        # Windows 上 os.kill(pid, 0) 不可靠，用 OpenProcess 探活
-        import ctypes
-        PROCESS_TERMINATE = 0x0001
-        h = ctypes.windll.kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
-        if h:
+    if sys.platform == "win32":
+        try:
+            # Windows 上 os.kill(pid, 0) 不可靠，用 OpenProcess 探活
+            import ctypes
+            PROCESS_TERMINATE = 0x0001
+            h = ctypes.windll.kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
+            if h:
+                alive = True
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            alive = False
+    else:
+        try:
+            os.kill(pid, 0)
             alive = True
-            ctypes.windll.kernel32.CloseHandle(h)
-    except Exception:
-        alive = False
+        except OSError:
+            alive = False
     if alive:
         try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                           capture_output=True, timeout=10)
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                               capture_output=True, timeout=10)
+            else:
+                os.kill(pid, signal.SIGTERM)
             if verbose:
                 print(f"[desktop-mcp] 清掉遗留的观察框进程 PID {pid}", file=sys.stderr)
         except Exception:
@@ -182,7 +193,7 @@ class ElectronFrame:
             return True
         exe = find_electron()
         if not exe:
-            self._errors.append("找不到 electron.exe（可用 DESKTOP_MCP_ELECTRON 指定）")
+            self._errors.append("找不到 Electron 可执行文件（可用 DESKTOP_MCP_ELECTRON 指定）")
             return False
 
         portable = is_portable(exe)

@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import ctypes
 import io
+import os
 import sys
+import time
+import urllib.parse
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Optional
 
 IS_WINDOWS = sys.platform == "win32"
+IS_LINUX = sys.platform.startswith("linux")
 
 
 def _ensure_dpi_aware() -> None:
@@ -60,6 +64,171 @@ class Monitor:
     is_primary: bool
 
 
+
+# ---------------------------------------------------------------- Linux/Wayland
+def is_wayland() -> bool:
+    t = (os.environ.get("XDG_SESSION_TYPE") or "").strip().lower()
+    if t == "wayland":
+        return True
+    if t == "x11":
+        return False
+    return bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _display_config():
+    """GNOME Mutter DisplayConfig：返回 (monitors, logical_monitors)。"""
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    res = bus.call_sync(
+        "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+        "org.gnome.Mutter.DisplayConfig", "GetCurrentState", None, None,
+        Gio.DBusCallFlags.NONE, 2000, None)
+    serial, monitors, logical, props = res.unpack()
+    return monitors, logical
+
+
+def wayland_scale() -> float:
+    """主显示器缩放比例（物理像素 / 逻辑像素）。"""
+    if not (IS_LINUX and is_wayland()):
+        return 1.0
+    try:
+        monitors, logical = _display_config()
+        for lm in logical:
+            if len(lm) >= 5 and lm[4]:
+                return float(lm[2] or 1.0)
+        if logical:
+            return float(logical[0][2] or 1.0)
+    except Exception:
+        pass
+    return 1.0
+
+
+def _wayland_monitors() -> list["Monitor"]:
+    monitors, logical = _display_config()
+    current = {}
+    for m in monitors:
+        try:
+            conn = m[0][0]
+            modes = m[1]
+            for mode in modes:
+                props = mode[6] if len(mode) > 6 else {}
+                if props.get("is-current"):
+                    current[conn] = (int(mode[1]), int(mode[2]))
+                    break
+        except Exception:
+            continue
+    out = []
+    minx = miny = 0
+    maxx = maxy = 0
+    for i, lm in enumerate(logical):
+        try:
+            lx, ly, scale, transform = int(lm[0]), int(lm[1]), float(lm[2]), int(lm[3])
+            primary = bool(lm[4])
+            specs = lm[5] or []
+            conn = specs[0][0] if specs else ""
+            w, h = current.get(conn, (0, 0))
+            if transform in (1, 3):
+                w, h = h, w
+            x = int(round(lx * scale))
+            y = int(round(ly * scale))
+            if not w or not h:
+                w = int(round(1920 * scale))
+                h = int(round(1080 * scale))
+            out.append(Monitor(i + 1, x, y, w, h, primary))
+            minx = min(minx, x)
+            miny = min(miny, y)
+            maxx = max(maxx, x + w)
+            maxy = max(maxy, y + h)
+        except Exception:
+            continue
+    left, top = minx, miny
+    width, height = max(1, maxx - minx), max(1, maxy - miny)
+    return [Monitor(0, left, top, width, height, True)] + out
+
+
+def _portal_screenshot_path(timeout: float = 10.0) -> str:
+    """调用 xdg-desktop-portal Screenshot（非交互），返回保存的图片路径。"""
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    unique = bus.get_unique_name()[1:].replace(".", "_")
+    token = "dmcp" + str(int(time.time() * 1000))
+    req = f"/org/freedesktop/portal/desktop/request/{unique}/{token}"
+    loop = GLib.MainLoop()
+    out = {}
+
+    def on_sig(conn, sender, obj, iface, signame, params):
+        code, results = params.unpack()
+        out.update(code=code, results=results)
+        loop.quit()
+
+    sub = bus.signal_subscribe(
+        "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request",
+        "Response", req, None, Gio.DBusSignalFlags.NONE, on_sig)
+    opts = {"handle_token": GLib.Variant("s", token),
+            "interactive": GLib.Variant("b", False)}
+    params = GLib.Variant("(sa{sv})", ("", opts))
+    try:
+        bus.call_sync(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Screenshot", "Screenshot", params,
+            GLib.VariantType("(o)"), Gio.DBusCallFlags.NONE, 5000, None)
+        GLib.timeout_add_seconds(int(max(1, timeout)), lambda: (loop.quit(), False)[1])
+        loop.run()
+    finally:
+        bus.signal_unsubscribe(sub)
+    if out.get("code") != 0:
+        raise RuntimeError(f"portal 截图失败（code={out.get('code')}）")
+    uri = (out.get("results") or {}).get("uri")
+    if not uri:
+        raise RuntimeError("portal 截图没有返回 uri")
+    path = urllib.parse.unquote(urllib.parse.urlparse(uri).path)
+    if not os.path.exists(path):
+        raise RuntimeError(f"portal 截图文件不存在：{path}")
+    return path
+
+
+def _grab_wayland(monitor: int = 0, region=None):
+    """Wayland/GNOME：用 portal 截整屏，再按区域裁剪。"""
+    from PIL import Image
+    path = _portal_screenshot_path()
+    try:
+        img = Image.open(path).convert("RGB")
+        img.load()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if region is not None:
+        left, top, w, h = (int(v) for v in region)
+        w = max(1, w)
+        h = max(1, h)
+        # 区域坐标是虚拟桌面物理坐标，转换为图像内坐标
+        try:
+            bounds = virtual_bounds()
+            ox, oy = bounds[0], bounds[1]
+        except Exception:
+            ox = oy = 0
+        img = img.crop((left - ox, top - oy, left - ox + w, top - oy + h))
+        return img
+    mons = _wayland_monitors()
+    if monitor == 0:
+        return img
+    if monitor < 0 or monitor >= len(mons):
+        raise ValueError(f"monitor 越界：{monitor}（共 {len(mons)} 个，0=整个桌面）")
+    m = mons[monitor]
+    try:
+        bounds = mons[0]
+        ox, oy = bounds.left, bounds.top
+    except Exception:
+        ox = oy = 0
+    return img.crop((m.left - ox, m.top - oy, m.left - ox + m.width, m.top - oy + m.height))
+
+
 def _sct():
     import mss
     return mss.mss()
@@ -67,6 +236,11 @@ def _sct():
 
 def monitors() -> list[Monitor]:
     """列出所有显示器（索引 0 是"整个虚拟桌面"，1..n 是各个屏幕）"""
+    if IS_LINUX and is_wayland():
+        try:
+            return _wayland_monitors()
+        except Exception:
+            pass
     with _sct() as s:
         out = []
         for i, m in enumerate(s.monitors):
@@ -76,6 +250,13 @@ def monitors() -> list[Monitor]:
 
 def virtual_bounds() -> tuple[int, int, int, int]:
     """整个虚拟桌面的 (left, top, width, height)"""
+    if IS_LINUX and is_wayland():
+        try:
+            mons = _wayland_monitors()
+            m = mons[0]
+            return m.left, m.top, m.width, m.height
+        except Exception:
+            pass
     with _sct() as s:
         m = s.monitors[0]
         return m["left"], m["top"], m["width"], m["height"]
@@ -102,6 +283,9 @@ def grab(monitor: int = 0, region: Optional[tuple[int, int, int, int]] = None,
     region:  可选 (left, top, width, height)，全屏物理像素；给了就优先用它
     hide_frame: 截图前把观察框移出画面（只在它会入画时才动）
     """
+    if IS_LINUX and is_wayland():
+        return _grab_wayland(monitor, region)
+
     from PIL import Image
 
     if hide_frame:
@@ -171,6 +355,14 @@ def content_stats(img) -> dict:
 
 def scale_note():
     """DPI 缩放说明（写进工具输出，帮模型换算坐标）"""
+    if IS_LINUX and is_wayland():
+        try:
+            sc = wayland_scale()
+            if abs(sc - 1.0) > 0.001:
+                return f"（GNOME 缩放 {sc:.4g}；截图与坐标均为物理像素）"
+        except Exception:
+            pass
+        return ""
     if not IS_WINDOWS:
         return ""
     import ctypes
@@ -229,6 +421,25 @@ def grab_window(hwnd: int, crop_client: bool = False):
     crop_client=True 时按客户区裁掉标题栏和边框（点控件时坐标对得上）。
     少数老程序不支持 PrintWindow，会抛 OSError，由调用方决定是否退回屏幕截图。
     """
+    if IS_LINUX:
+        from PIL import Image
+        from . import linux_window as LW
+        w = LW.info(int(hwnd))
+        if w.minimized:
+            raise OSError("窗口已最小化，画面不可用；先 desktop_focus_window 还原")
+        x1, y1, x2, y2 = w.rect
+        img = grab(monitor=0)
+        left, top, _, _ = virtual_bounds()
+        ix1, iy1 = x1 - left, y1 - top
+        ix2, iy2 = x2 - left, y2 - top
+        ix1 = max(0, min(img.width, ix1))
+        iy1 = max(0, min(img.height, iy1))
+        ix2 = max(0, min(img.width, ix2))
+        iy2 = max(0, min(img.height, iy2))
+        if ix2 <= ix1 or iy2 <= iy1:
+            raise OSError("窗口不在当前可见屏幕范围内")
+        return img.crop((ix1, iy1, ix2, iy2))
+
     import ctypes
     from PIL import Image
 

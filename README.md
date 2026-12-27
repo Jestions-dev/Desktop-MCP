@@ -1,14 +1,14 @@
 # desktop-mcp
 
-给 agent 用的**桌面操作** MCP 服务器（Windows）。看屏幕、点鼠标、敲键盘、管窗口。
+给 agent 用的**桌面操作** MCP 服务器（Windows / Linux）。看屏幕、点鼠标、敲键盘、管窗口。
 
 **纯工具，不做软件** —— 没有悬浮球、没有内置对话页、没有桌宠。
 一切能力通过 MCP 暴露，由宿主 agent（DSH / Claude Code / Cursor…）驱动。
 
 ```
-agent ──stdio JSON-RPC──▶ desktop-mcp ──SendInput/PrintWindow──▶ 你的屏幕
+agent ──stdio JSON-RPC──▶ desktop-mcp ──Win32 / X11 / Wayland──▶ 你的屏幕
                                      ├─MCP image content──────▶ 截图回到模型眼里
-                                     └─本地 HTTP──▶ Electron 子进程 ──▶ 屏幕上的发光框
+                                     └─本地 HTTP──▶ Electron 子进程 ──▶ 屏幕上的发光框（可选）
 ```
 
 ---
@@ -17,7 +17,7 @@ agent ──stdio JSON-RPC──▶ desktop-mcp ──SendInput/PrintWindow─�
 
 ```bash
 # 直接跑（无需安装）
-python -m desktop_mcp.server                  # 全部 16 个工具
+python -m desktop_mcp.server                  # 24 个工具（desktop_launch 默认隐藏，设 DESKTOP_MCP_ENABLE_LAUNCH=1 显示）
 ```
 
 观察框（`desktop_highlight`）**不用预先启用**：首次调用会自动拉起 Electron 渲染进程，
@@ -40,15 +40,53 @@ python -m desktop_mcp.server                  # 全部 16 个工具
 
 ### 依赖
 
-只用两个已经装好的库，**没有引入任何新依赖**：
+Windows 只需要 `mss` / `Pillow`（`uiautomation` 也由 pip 装上），其余走 ctypes：
 
-| 用途 | 用什么 |
+| 用途 | Windows | Linux |
+|---|---|---|
+| 输入注入（鼠标/键盘） | `ctypes` 直调 `SendInput` | X11：`xdotool`；Wayland：`ydotool`（`/dev/uinput`，滚轮走临时 uinput） |
+| 窗口枚举/激活/度量 | `ctypes` 直调 `EnumWindows` / `SetForegroundWindow` | X11：`wmctrl` + `xdotool`；Wayland：AT-SPI2 |
+| 无障碍树 | UIA（`uiautomation`） | AT-SPI2（`python3-gi` + `gir1.2-atspi-2.0`） |
+| 截屏 | `mss` | X11：`mss`；Wayland：xdg-desktop-portal Screenshot |
+| 图像编码与缩略 | `Pillow` | `Pillow` |
+| 剪贴板 | `ctypes` | X11：`xclip`；Wayland：`wl-clipboard` |
+| 观察框窗口 | Electron 子进程 | 需要系统安装 Electron；GNOME Wayland 下不支持透明覆盖层 |
+
+### Linux 支持（X11 / GNOME Wayland）
+
+```bash
+# Ubuntu / Debian
+sudo apt install python3 python3-gi gir1.2-atspi-2.0 \
+  xdotool wmctrl xclip wl-clipboard ydotool
+python3 -m pip install --user mss Pillow      # 或建 venv，系统 Python 可能需要 --break-system-packages
+sudo usermod -aG input "$USER"                # Wayland 输入需要，之后重新登录
+systemctl --user status ydotool               # 确认 ydotoold 在运行（apt 装好会自动 enable）
+python3 -m desktop_mcp.server                 # Linux 用 python3（没有 python 别名就用 python3）
+```
+
+**实测环境（2026-12-27，Ubuntu 26.04.1 / GNOME 50.1 Wayland / Python 3.14.4）**
+
+| 项目 | 结果 |
 |---|---|
-| 输入注入（鼠标/键盘） | `ctypes` 直调 `SendInput`（标准库） |
-| 窗口枚举/激活/度量 | `ctypes` 直调 `EnumWindows` / `SetForegroundWindow`（标准库） |
-| 截屏 | `mss` |
-| 图像编码与缩略 | `Pillow` |
-| 观察框窗口 | `tkinter`（标准库，仅 `--show-frame` 时用到） |
+| MCP 协议（34 项） | PASS（`tools/check_protocol.py`） |
+| 窗口枚举（AT-SPI） | PASS（能看到 ptyxis 等暴露无障碍树的窗口） |
+| 整屏截图 / 窗口裁剪 | PASS（portal 2560×1600，物理像素；缩放 1.333） |
+| 显示器 / 缩放 | PASS（GNOME DisplayConfig） |
+| AT-SPI 快照 | PASS |
+| 剪贴板 | PASS（wl-clipboard 读写） |
+| X11 窗口 + 截图 + 输入（Xvfb） | PASS（xmessage + xdotool/mss） |
+| 轨迹数学 / MCP 检查 | PASS（10 项中 Linux 跳过 1 项 Windows 专属 Electron 框） |
+| 真实 Wayland 鼠标/键盘注入 | 需用户确认后实测（会占用输入设备） |
+
+**GNOME Wayland 已知限制**
+
+- `desktop_foreground_window` 在 GNOME Wayland 下通常返回空（Shell 的 `Introspect.GetWindows` / `Eval` 都被保护）；`desktop_screenshot` 未指定窗口时退化为整屏截图。
+- 窗口列表只能看到**暴露了 AT-SPI 无障碍树**的应用（GTK 应用一般可以；Firefox snap、部分 Electron 应用可能看不到）。
+- Wayland 没有通用窗口管理协议：`desktop_focus_window` 的 activate 只是尽力 `grab_focus`，maximize/minimize/restore 返回失败；`desktop_measure_window` 没有客户区区分。
+- Wayland 窗口截图是 portal 整屏截图后按窗口矩形裁剪：被遮挡、最小化或在屏幕外的窗口只能看到屏幕上的可见部分；不能像 Windows `PrintWindow` 那样截隐藏内容。
+- `desktop_highlight` / `desktop_frame_*` 的 Electron 观察框需要系统有 Electron，且 GNOME Wayland 不支持无边框透明覆盖层，Linux 上未验证。
+- 多显示器混合缩放时坐标换算按主显示器比例近似。
+- X11 路径需要 `mss`；Wayland 路径不需要 `mss`。
 
 ---
 

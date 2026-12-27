@@ -18,7 +18,7 @@ try:
 except Exception:
     pass
 
-D = Path(r"D:\ForDeepseek\DesktopMCP\trajectories")
+D = Path(__file__).resolve().parent.parent / "trajectories"
 print("=" * 84)
 print("① 数据里有哪些字段（找找有没有点击相关的东西）")
 f0 = sorted(D.glob("traj_*.json"))[0]

@@ -11,7 +11,7 @@ try:
 except Exception:
     pass
 
-D = Path(r"D:\ForDeepseek\DesktopMCP\trajectories")
+D = Path(__file__).resolve().parent.parent / "trajectories"
 
 
 def quadrant(vx: float, vy: float) -> str:

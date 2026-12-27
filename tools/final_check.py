@@ -11,7 +11,7 @@ try:
 except Exception:
     pass
 
-PKG = Path(r"C:\Users\Jestions\.dsh\desktop-mcp")
+PKG = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG))
 
 # ⚠ 这里**不要**自己设 DPI 感知！
@@ -52,8 +52,10 @@ names = [t["name"] for t in T.list_tools()]
 print(f"   {len(names)} 个：")
 for n in names:
     print(f"     · {n}")
-check("17 个工具", len(names) == 17, f"实际 {len(names)}")
-check("注册表与工具名一致", set(T._DISPATCH) == set(names))
+expected = set(T._DISPATCH)
+if not T.L.enabled():
+    expected.discard("desktop_launch")
+check("工具数与可用注册表一致", expected == set(names), f"实际 {len(names)}")
 check("新增人味点击", "desktop_click_human" in names)
 check("新增框管理三件套",
       {"desktop_frame_start", "desktop_frame_stop", "desktop_frame_status"} <= set(names))
